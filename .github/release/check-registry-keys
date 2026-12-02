@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Checks that the committed release signing key is the only key the Terraform
+# Registry holds for this provider. Terraform installs a release signed by any key
+# the Registry serves with it, so a release signed by another key would install too.
+# Reads the keys registered on the namespace and the keys served with every
+# published version. Needs no credentials.
+#
+#   RELEASE_SIGNING_PUBLIC_KEY       path of the committed armored public key
+#   RELEASE_SIGNING_KEY_FINGERPRINT  expected fingerprint of that key
+#   RELEASE_REGISTRY_PROVIDER        the provider's Registry address, <namespace>/<type>
+#
+# Exits 0 when every key matches, 1 when one does not, and 2 when nothing read was a
+# mismatch but the Registry could not be read in full.
+
+set -Eeuo pipefail
+
+die() { echo "::error::check-registry-keys: $*" >&2; exit 1; }
+
+# Exit 2 says that the Registry could not be read, so no other failure may end in it.
+trap 'die "a command failed unexpectedly"' ERR
+
+: "${RELEASE_SIGNING_PUBLIC_KEY:?check-registry-keys needs RELEASE_SIGNING_PUBLIC_KEY}"
+: "${RELEASE_SIGNING_KEY_FINGERPRINT:?check-registry-keys needs RELEASE_SIGNING_KEY_FINGERPRINT}"
+: "${RELEASE_REGISTRY_PROVIDER:?check-registry-keys needs RELEASE_REGISTRY_PROVIDER}"
+pubkey="$RELEASE_SIGNING_PUBLIC_KEY"
+[[ -f "$pubkey" ]] || die "no committed public key at $pubkey"
+
+registry=https://registry.terraform.io
+provider="/v1/providers/$RELEASE_REGISTRY_PROVIDER"
+mismatched=0
+unread=0
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export GNUPGHOME="$work/gnupg"
+mkdir -m 700 "$GNUPGHOME"
+
+# Prints every fingerprint in the armored keys on stdin, subkeys included, because
+# Terraform accepts a signature by any of them. Input that gpg can't parse, or finds no
+# key in, prints a word that matches nothing.
+fingerprints() {
+  local found
+  found=$(gpg --show-keys --with-colons 2>/dev/null | awk -F: '/^fpr:/ {print $10}') || found=
+  echo "${found:-unparseable}"
+}
+
+sorted() { LC_ALL=C sort | xargs; }
+
+# get <path>: saves the body of a 200 and fails on any other answer. It stops asking
+# after 10 minutes, so a slow Registry ends in exit 2 and not in the job's timeout.
+get() {
+  (( SECONDS < 600 )) || { status="out of time"; return 1; }
+  status=$(curl -sS --max-time 30 --retry 3 -o "$work/body" -w '%{http_code}' "$registry$1") || status="no answer"
+  [[ "$status" == 200 ]]
+}
+
+# json <jq filter>: fails on a body the filter doesn't fit, an empty one included.
+json() { jq -rn "input | $1" "$work/body" 2>/dev/null; }
+
+could_not_read() {
+  echo "::warning::check-registry-keys: could not read $registry$1: $2" >&2
+  unread=1
+}
+
+# check <path> <jq filter that gives each armored key>
+check() {
+  local armor found
+  get "$1" || { could_not_read "$1" "$status"; return; }
+  json "$2 | @base64" > "$work/armors" || { could_not_read "$1" "unexpected body"; return; }
+  found=$(
+    while read -r armor; do
+      base64 -d <<<"$armor" > "$work/armor"
+      fingerprints < "$work/armor"
+    done < "$work/armors" | sorted
+  )
+  if [[ "$found" == "$expected" ]]; then
+    echo "check-registry-keys: $1 has only the committed key"
+  else
+    echo "::error::check-registry-keys: $registry$1 has ${found:-no key}, expected $expected" >&2
+    mismatched=1
+  fi
+}
+
+# The pinned key has no subkeys, so anything more in the committed file was added to it.
+expected=$(fingerprints < "$pubkey" | sorted)
+[[ "$expected" == "$RELEASE_SIGNING_KEY_FINGERPRINT" ]] \
+  || die "$pubkey holds $expected, expected only $RELEASE_SIGNING_KEY_FINGERPRINT"
+
+# No paging: a first page that holds anything but the committed key, once, is a mismatch.
+check "/v2/gpg-keys?filter%5Bnamespace%5D=${RELEASE_REGISTRY_PROVIDER%%/*}" '.data[].attributes["ascii-armor"]'
+
+if get "$provider/versions"; then
+  # A version's platforms share one signature, so its first platform is enough.
+  json '.versions[] | [.version, "download", .platforms[0].os, .platforms[0].arch] | map(@uri) | join("/")' \
+    > "$work/versions" || could_not_read "$provider/versions" "unexpected body"
+  while read -r version; do
+    check "$provider/$version" '.signing_keys.gpg_public_keys[].ascii_armor'
+  done < "$work/versions"
+elif [[ "$status" == 404 ]]; then
+  echo "check-registry-keys: the Registry has no version of $RELEASE_REGISTRY_PROVIDER yet"
+else
+  could_not_read "$provider/versions" "$status"
+fi
+
+if (( mismatched )); then exit 1; fi
+if (( unread )); then exit 2; fi

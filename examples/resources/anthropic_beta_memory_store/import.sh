@@ -1,0 +1,1 @@
+terraform import anthropic_beta_memory_store.example_beta_memory_store '<memory_store_id>'

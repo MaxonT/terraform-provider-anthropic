@@ -1,0 +1,78 @@
+# Kept out of the generated ci.yml: this check needs a pull request's base, and hand edits to a
+# generated file conflict with its regeneration.
+name: Breaking changes
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    branches-ignore:
+      - 'stl-preview-head/**'
+      - 'stl-preview-base/**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOPRIVATE: github.com/anthropics/anthropic-sdk-go/v2,github.com/anthropics/*
+
+jobs:
+  breaking-changes:
+    runs-on: 'ubuntu-latest'
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # The base sha recorded on a pull request stays as it was when the base branch moves, but the
+      # merge checked out above follows it. Its first parent is the base commit it was made on.
+      - name: Find the base commit
+        id: base
+        run: |
+          sha=$(git rev-parse --verify HEAD^1)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/setup-go
+        with:
+          app-id: ${{ vars.GO_PRIVATE_READER_APP_ID }}
+          private-key: ${{ secrets.GO_PRIVATE_READER_PRIVATE_KEY }}
+          go-staging-repo: ${{ vars.GO_STAGING_REPO }}
+
+      - name: Bootstrap
+        run: ./scripts/bootstrap
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+          path: .base
+          persist-credentials: false
+
+      # As in the lint and test jobs, the head builds against the Go SDK branch of its own name, or
+      # else its base's. The base checkout builds against the base's.
+      - name: Link staging branch
+        if: github.repository_owner == 'anthropics' && github.repository != 'anthropics/terraform-provider-anthropic'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+          GO_STAGING_REPO: ${{ vars.GO_STAGING_REPO }}
+        run: |
+          if ! ./scripts/link "github.com/anthropics/${GO_STAGING_REPO}/v2@${HEAD_REF}" "github.com/anthropics/${GO_STAGING_REPO}/v2@${BASE_REF}"; then
+            echo "::warning::Could not link the Go SDK at ${HEAD_REF} or ${BASE_REF}, so the head builds with the Go SDK version in go.mod"
+          fi
+          if ! ./.base/scripts/link "github.com/anthropics/${GO_STAGING_REPO}/v2@${BASE_REF}"; then
+            echo "::warning::Could not link the Go SDK at ${BASE_REF}, so the base builds with the Go SDK version in go.mod"
+          fi
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.15.6
+          terraform_wrapper: false
+
+      - name: Check for breaking changes
+        run: |
+          test -d tools/tfcompat || { echo "::error::tools/tfcompat is missing"; exit 1; }
+          go build -C tools/tfcompat -o "$RUNNER_TEMP/tfcompat" ./cmd/tfcompat
+          "$RUNNER_TEMP/tfcompat" -seeds tools/tfcompat/seeds.json .base .

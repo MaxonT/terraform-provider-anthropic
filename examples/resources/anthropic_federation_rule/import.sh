@@ -1,0 +1,1 @@
+terraform import anthropic_federation_rule.example_federation_rule '<federation_rule_id>'

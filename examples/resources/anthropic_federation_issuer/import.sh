@@ -1,0 +1,1 @@
+terraform import anthropic_federation_issuer.example_federation_issuer '<federation_issuer_id>'

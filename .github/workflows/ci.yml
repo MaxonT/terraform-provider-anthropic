@@ -1,0 +1,156 @@
+name: CI
+on:
+  push:
+    branches:
+      - '**'
+      - '!synced/**'
+      - 'synced/published'
+      - 'synced/*--*'
+      - 'synced/*launch*'
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOPRIVATE: github.com/anthropics/anthropic-sdk-go/v2,github.com/anthropics/*
+
+jobs:
+  lint:
+    runs-on: 'ubuntu-latest'
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: ./.github/actions/setup-go
+        with:
+          app-id: ${{ vars.GO_PRIVATE_READER_APP_ID }}
+          private-key: ${{ secrets.GO_PRIVATE_READER_PRIVATE_KEY }}
+          go-staging-repo: ${{ vars.GO_STAGING_REPO }}
+
+      # A branch with no Go SDK branch of its own builds against the Go SDK branch of its PR's base.
+      # With more than one open PR from the branch there is no single base, so none is used.
+      - name: Find the PR's base branch
+        if: github.repository_owner == 'anthropics' && github.repository != 'anthropics/terraform-provider-anthropic'
+        id: pr-base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          BASE_REF="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" -f head="${GITHUB_REPOSITORY_OWNER}:${REF_NAME}" -f state=open --jq 'if length == 1 then .[0].base.ref else empty end' || true)"
+          echo "ref=${BASE_REF}" >> "$GITHUB_OUTPUT"
+
+      - name: Link staging branch
+        if: github.repository_owner == 'anthropics' && github.repository != 'anthropics/terraform-provider-anthropic'
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ steps.pr-base.outputs.ref }}
+          GO_STAGING_REPO: ${{ vars.GO_STAGING_REPO }}
+        run: |
+          if ! ./scripts/link "github.com/anthropics/${GO_STAGING_REPO}/v2@${REF_NAME}" ${BASE_REF:+"github.com/anthropics/${GO_STAGING_REPO}/v2@${BASE_REF}"}; then
+            echo "::warning::Could not link the Go SDK at ${REF_NAME}${BASE_REF:+ or ${BASE_REF}}, so this build uses the Go SDK version in go.mod"
+          fi
+
+      - name: Bootstrap
+        run: ./scripts/bootstrap
+
+      - name: Run lints
+        run: ./scripts/lint
+
+  test:
+    runs-on: 'ubuntu-latest'
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: ./.github/actions/setup-go
+        with:
+          app-id: ${{ vars.GO_PRIVATE_READER_APP_ID }}
+          private-key: ${{ secrets.GO_PRIVATE_READER_PRIVATE_KEY }}
+          go-staging-repo: ${{ vars.GO_STAGING_REPO }}
+
+      # A branch with no Go SDK branch of its own builds against the Go SDK branch of its PR's base.
+      # With more than one open PR from the branch there is no single base, so none is used.
+      - name: Find the PR's base branch
+        if: github.repository_owner == 'anthropics' && github.repository != 'anthropics/terraform-provider-anthropic'
+        id: pr-base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          BASE_REF="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" -f head="${GITHUB_REPOSITORY_OWNER}:${REF_NAME}" -f state=open --jq 'if length == 1 then .[0].base.ref else empty end' || true)"
+          echo "ref=${BASE_REF}" >> "$GITHUB_OUTPUT"
+
+      - name: Link staging branch
+        if: github.repository_owner == 'anthropics' && github.repository != 'anthropics/terraform-provider-anthropic'
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ steps.pr-base.outputs.ref }}
+          GO_STAGING_REPO: ${{ vars.GO_STAGING_REPO }}
+        run: |
+          if ! ./scripts/link "github.com/anthropics/${GO_STAGING_REPO}/v2@${REF_NAME}" ${BASE_REF:+"github.com/anthropics/${GO_STAGING_REPO}/v2@${BASE_REF}"}; then
+            echo "::warning::Could not link the Go SDK at ${REF_NAME}${BASE_REF:+ or ${BASE_REF}}, so this build uses the Go SDK version in go.mod"
+          fi
+
+      - name: Bootstrap
+        run: ./scripts/bootstrap
+
+      - name: Run tests
+        run: ./scripts/test
+
+  examples:
+    runs-on: 'ubuntu-latest'
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: ./.github/actions/setup-go
+        with:
+          app-id: ${{ vars.GO_PRIVATE_READER_APP_ID }}
+          private-key: ${{ secrets.GO_PRIVATE_READER_PRIVATE_KEY }}
+          go-staging-repo: ${{ vars.GO_STAGING_REPO }}
+
+      # A branch with no Go SDK branch of its own builds against the Go SDK branch of its PR's base.
+      # With more than one open PR from the branch there is no single base, so none is used.
+      - name: Find the PR's base branch
+        if: github.repository_owner == 'anthropics' && github.repository != 'anthropics/terraform-provider-anthropic'
+        id: pr-base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          BASE_REF="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/pulls" -f head="${GITHUB_REPOSITORY_OWNER}:${REF_NAME}" -f state=open --jq 'if length == 1 then .[0].base.ref else empty end' || true)"
+          echo "ref=${BASE_REF}" >> "$GITHUB_OUTPUT"
+
+      - name: Link staging branch
+        if: github.repository_owner == 'anthropics' && github.repository != 'anthropics/terraform-provider-anthropic'
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ steps.pr-base.outputs.ref }}
+          GO_STAGING_REPO: ${{ vars.GO_STAGING_REPO }}
+        run: |
+          if ! ./scripts/link "github.com/anthropics/${GO_STAGING_REPO}/v2@${REF_NAME}" ${BASE_REF:+"github.com/anthropics/${GO_STAGING_REPO}/v2@${BASE_REF}"}; then
+            echo "::warning::Could not link the Go SDK at ${REF_NAME}${BASE_REF:+ or ${BASE_REF}}, so this build uses the Go SDK version in go.mod"
+          fi
+
+      - name: Bootstrap
+        run: ./scripts/bootstrap
+
+      # The version the breaking-changes workflow runs.
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.15.6
+          terraform_wrapper: false
+
+      - name: Validate the examples
+        run: ./scripts/validate-examples

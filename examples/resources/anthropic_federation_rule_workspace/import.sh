@@ -1,0 +1,1 @@
+terraform import anthropic_federation_rule_workspace.example_federation_rule_workspace '<federation_rule_id>/<workspace_id>'

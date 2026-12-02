@@ -1,0 +1,1 @@
+terraform import anthropic_workspace_service_account.example_workspace_service_account '<workspace_id>/<service_account_id>'

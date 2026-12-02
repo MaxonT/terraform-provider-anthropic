@@ -1,0 +1,210 @@
+---
+# publish-release.yml calls this file at main, for the tag that started it.
+name: Sign Release
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    secrets:
+      RELEASE_SIGNING_WIF_PROVIDER:
+        required: false
+      RELEASE_SIGNING_PROJECT_NUMBER:
+        required: false
+      RELEASE_SIGNING_WIF_POOL_ID:
+        required: false
+      RELEASE_SIGNING_KMS_KEY_RING:
+        required: false
+      RELEASE_SIGNING_PROJECT_ID:
+        required: false
+      RELEASE_SIGNING_KMS_KEY_RING_ID:
+        required: false
+
+jobs:
+  goreleaser:
+    runs-on: ubuntu-latest
+    environment: production-release
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      NODE_OPTIONS: --use-openssl-ca
+      GIT_ATTR_SOURCE: 4b825dc642cb6eb9a060e54bf8d69288fbee4904
+      RELEASE_SIGNING_PUBLIC_KEY: .github/release-signing-key.asc
+      RELEASE_SIGNING_KEY_FINGERPRINT: "B2472FABCA50B5D5EDB72373A229288ECF8B0305"
+    steps:
+    - name: Set up CA certificates
+      shell: sudo /usr/bin/python3 -I {0}
+      run: |
+        import base64, hashlib, pathlib, re, subprocess, sys
+
+        EXCLUDED = set("""
+        86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b
+        bc4d809b15189d78db3e1d8cf4f9726a795da1643ca5f1358e1ddb0edc0d7eb3
+        40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367
+        125609aa301da0a249b97a8239cb6a34216f44dcac9f3954b14292f2e8c8608f
+        """.split())
+        PEM = re.compile(b"-----BEGIN [A-Z0-9 ]*CERTIFICATE-----(.+?)-----END", re.S)
+        SEQUENCE = bytes.fromhex("3082")
+
+        def stop(what):
+            sys.exit(
+                what + " The job stops here, before it fetches or publishes anything."
+                " If a re-run fails too, the runner image has changed and this step has to follow it."
+            )
+
+        def excluded(path):
+            data = path.read_bytes()
+            for blob in [data] + [base64.b64decode(body) for body in PEM.findall(data)]:
+                for match in re.finditer(SEQUENCE, blob):
+                    end = match.start() + 4 + int.from_bytes(blob[match.start() + 2 : match.start() + 4], "big")
+                    if hashlib.sha256(blob[match.start() : end]).hexdigest() in EXCLUDED:
+                        return True
+            return False
+
+        conf = pathlib.Path("/etc/ca-certificates.conf")
+        source = pathlib.Path("/usr/share/ca-certificates")
+        store = pathlib.Path("/etc/ssl/certs")
+
+        lines = conf.read_text().splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            file = source / line.strip()
+            if line.strip() and line[0] not in "#!" and file.is_file() and excluded(file):
+                lines[i] = "!" + line
+        conf.write_text("".join(lines))
+        for arguments in ([], ["--fresh"]):
+            run = subprocess.run(["update-ca-certificates", *arguments], capture_output=True)
+            if run.returncode or b"exited with code" in run.stdout + run.stderr:
+                stop("update-ca-certificates failed.")
+
+        for file in [*store.rglob("*"), pathlib.Path("/etc/ssl/cert.pem")]:
+            if file.is_file() and excluded(file):
+                stop("A file under /etc/ssl still holds an excluded CA certificate.")
+        print(len(PEM.findall((store / "ca-certificates.crt").read_bytes())), "CA certificates")
+    # Building every platform needs more disk than a hosted runner has free, and this job
+    # uses none of these preinstalled toolchains.
+    - name: Free disk space
+      run: |
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+        df -h /
+    - name: Checkout
+      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    # No step runs a file from the checkout before this one. A commit inside a merged
+    # branch doesn't count, since it may never have been reviewed by itself. The full ref
+    # name keeps a tag named origin/main from standing in. GITHUB_SHA is the commit whose
+    # copy of the calling workflow runs, so the checkout has to be that commit too.
+    - name: Verify tagged commit is on main
+      run: |
+        [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo "::error::The tag has moved since this run started. Use the run that the tag's latest push started."; exit 1; }
+        git rev-list --first-parent refs/remotes/origin/main > "$RUNNER_TEMP/main-commits"
+        grep -qxF "$(git rev-parse HEAD)" "$RUNNER_TEMP/main-commits" || { echo "::error::The tagged commit is not on main. Tag a commit that 'git log --first-parent main' lists."; exit 1; }
+    # A public repository's logs must not show these names. GitHub masks a secret only
+    # as a whole, and a tool or an error can print one part, so each part is a secret
+    # too and must match its full name.
+    - name: Check release signing is set up
+      env:
+        RELEASE_SIGNING_WIF_PROVIDER: ${{ secrets.RELEASE_SIGNING_WIF_PROVIDER }}
+        RELEASE_SIGNING_PROJECT_NUMBER: ${{ secrets.RELEASE_SIGNING_PROJECT_NUMBER }}
+        RELEASE_SIGNING_WIF_POOL_ID: ${{ secrets.RELEASE_SIGNING_WIF_POOL_ID }}
+        RELEASE_SIGNING_KMS_KEY_RING: ${{ secrets.RELEASE_SIGNING_KMS_KEY_RING }}
+        RELEASE_SIGNING_PROJECT_ID: ${{ secrets.RELEASE_SIGNING_PROJECT_ID }}
+        RELEASE_SIGNING_KMS_KEY_RING_ID: ${{ secrets.RELEASE_SIGNING_KMS_KEY_RING_ID }}
+      run: |
+        [[ -f "$RELEASE_SIGNING_PUBLIC_KEY" ]] || { echo "::error::$RELEASE_SIGNING_PUBLIC_KEY is not committed"; exit 1; }
+        [[ "$RELEASE_SIGNING_KEY_FINGERPRINT" =~ ^[0-9A-F]{40}$ ]] || { echo "::error::RELEASE_SIGNING_KEY_FINGERPRINT is not set"; exit 1; }
+        part_of() {
+          [[ -n "${!2}" ]] || { echo "::error::The $2 secret is not set"; exit 1; }
+          [[ -n "${!1}" ]] || { echo "::error::The $1 secret is not set"; exit 1; }
+          [[ "${!1}" != */* && "/${!2}/" == *"/${!1}/"* ]] || { echo "::error::The $1 secret is not a part of the $2 secret"; exit 1; }
+        }
+        part_of RELEASE_SIGNING_PROJECT_NUMBER RELEASE_SIGNING_WIF_PROVIDER
+        part_of RELEASE_SIGNING_WIF_POOL_ID RELEASE_SIGNING_WIF_PROVIDER
+        part_of RELEASE_SIGNING_PROJECT_ID RELEASE_SIGNING_KMS_KEY_RING
+        part_of RELEASE_SIGNING_KMS_KEY_RING_ID RELEASE_SIGNING_KMS_KEY_RING
+    - name: Set up Go
+      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      with:
+        go-version-file: "go.mod"
+        cache: false
+    # This job can sign, so the goreleaser it runs must match this digest. A new version
+    # needs its own: the goreleaser_Linux_x86_64.tar.gz line of that release's checksums.txt.
+    # goreleaser refuses a dirty tree, so the download stays outside the workspace.
+    - name: Install GoReleaser
+      env:
+        GORELEASER_VERSION: v2.15.3
+        GORELEASER_SHA256: 3b24b3a1629be21a9527d2f46f08b9bbf012c52fe33395714fe2c70acee57e0f
+      run: |
+        curl -fsSL --retry 3 \
+          "https://github.com/goreleaser/goreleaser/releases/download/${GORELEASER_VERSION}/goreleaser_Linux_x86_64.tar.gz" \
+          -o "$RUNNER_TEMP/goreleaser.tar.gz"
+        echo "${GORELEASER_SHA256}  $RUNNER_TEMP/goreleaser.tar.gz" | sha256sum -c -
+        mkdir "$RUNNER_TEMP/goreleaser"
+        tar -xzf "$RUNNER_TEMP/goreleaser.tar.gz" -C "$RUNNER_TEMP/goreleaser" goreleaser
+    # The auth action writes its credentials file into the workspace, and goreleaser
+    # refuses a dirty tree.
+    - name: Ignore the credentials file
+      run: echo 'gha-creds-*.json' >> .git/info/exclude
+    - name: Download third-party licenses
+      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      with:
+        name: third-party-licenses
+        path: ${{ runner.temp }}/third-party-licenses
+    # .goreleaser.yml packs LICENSE* into every archive, so this puts the file
+    # next to LICENSE. The artifact comes from a job that ran third-party code, so
+    # only this one file reaches the workspace.
+    - name: Add third-party licenses to the workspace
+      env:
+        ARTIFACT_DIR: ${{ runner.temp }}/third-party-licenses
+      run: |
+        file="$ARTIFACT_DIR/LICENSE-THIRD-PARTY.md"
+        if [[ "$(find "$ARTIFACT_DIR" -mindepth 1)" != "$file" || ! -f "$file" || -L "$file" ]]; then
+          echo "::error::The third-party-licenses artifact must hold one regular file, LICENSE-THIRD-PARTY.md"
+          exit 1
+        fi
+        cp "$file" LICENSE-THIRD-PARTY.md
+        echo '/LICENSE-THIRD-PARTY.md' >> .git/info/exclude
+    # A version with no section in CHANGELOG.md gets goreleaser's list of commits.
+    - name: Read release notes from the changelog
+      id: notes
+      env:
+        TAG_NAME: ${{ github.ref_name }}
+        NOTES: ${{ runner.temp }}/release-notes.md
+      run: |
+        [[ -f CHANGELOG.md ]] || exit 0
+        awk '
+          BEGIN { version = substr(ENVIRON["TAG_NAME"], 2) }
+          /^ ? ? ?(```|~~~)/ { fenced = !fenced }
+          !fenced && /^## / {
+            if (found) exit
+            found = $2 == version || index($2, "[" version "](") == 1
+            next
+          }
+          !found { next }
+          $0 == "" { blank = blank "\n"; next }
+          { printf "%s%s\n", started ? blank : "", $0; started = 1; blank = "" }
+        ' CHANGELOG.md > "$NOTES"
+        if [[ -s "$NOTES" ]]; then
+          echo "flag=--release-notes=$NOTES" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Authenticate to Google Cloud
+      id: auth
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        project_id: ${{ secrets.RELEASE_SIGNING_PROJECT_ID }}
+        workload_identity_provider: ${{ secrets.RELEASE_SIGNING_WIF_PROVIDER }}
+        export_environment_variables: false
+    - name: Build signer image
+      run: docker build -t kms-gpg-signer .github/release/kms-gpg-signer
+    - name: Run GoReleaser
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.auth.outputs.credentials_file_path }}
+        RELEASE_SIGNING_KMS_KEY_RING: ${{ secrets.RELEASE_SIGNING_KMS_KEY_RING }}
+        # The notes above and this release must be for the same tag: the one that was pushed.
+        GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+        NOTES_FLAG: ${{ steps.notes.outputs.flag }}
+      run: |
+        "$RUNNER_TEMP/goreleaser/goreleaser" release --clean ${NOTES_FLAG:+"$NOTES_FLAG"}

@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# goreleaser sign hook: kms-sign <artifact> <signature>
+#
+# Writes a binary OpenPGP detached signature of <artifact>, made by the Cloud KMS
+# key through the kms-gpg-signer container, after verifying it on the host against
+# the committed public key and its pinned fingerprint.
+#
+#   GOOGLE_APPLICATION_CREDENTIALS   credentials file from google-github-actions/auth
+#   RELEASE_SIGNING_KMS_KEY_RING     full resource name of the Cloud KMS key ring
+#   RELEASE_SIGNING_PUBLIC_KEY       path of the committed armored public key
+#   RELEASE_SIGNING_KEY_FINGERPRINT  expected fingerprint of that key
+
+set -euo pipefail
+
+die() { echo "::error::kms-sign: $*" >&2; exit 1; }
+
+[[ $# -eq 2 ]] || die "usage: kms-sign <artifact> <signature>"
+artifact="$1"
+signature="$2"
+[[ -f "$artifact" ]] || die "artifact not found: $artifact"
+
+: "${GOOGLE_APPLICATION_CREDENTIALS:?kms-sign needs GOOGLE_APPLICATION_CREDENTIALS}"
+: "${RELEASE_SIGNING_KMS_KEY_RING:?kms-sign needs RELEASE_SIGNING_KMS_KEY_RING}"
+: "${RELEASE_SIGNING_PUBLIC_KEY:?kms-sign needs RELEASE_SIGNING_PUBLIC_KEY}"
+: "${RELEASE_SIGNING_KEY_FINGERPRINT:?kms-sign needs RELEASE_SIGNING_KEY_FINGERPRINT}"
+[[ -f "$GOOGLE_APPLICATION_CREDENTIALS" ]] || die "GOOGLE_APPLICATION_CREDENTIALS does not point to a readable file"
+pubkey="$RELEASE_SIGNING_PUBLIC_KEY"
+[[ -f "$pubkey" ]] || die "no committed public key at $pubkey"
+
+work=$(mktemp -d)
+GNUPGHOME=$(mktemp -d)
+export GNUPGHOME
+trap 'rm -rf "$work" "$GNUPGHOME"' EXIT
+chmod 700 "$GNUPGHOME"
+
+show=$(gpg --with-colons --import-options show-only --import "$pubkey" 2>/dev/null) \
+  || die "could not parse $pubkey as an OpenPGP public key"
+[[ "$(grep -c '^pub:' <<<"$show")" == "1" ]] || die "$pubkey must contain exactly one primary key"
+pub_fpr=$(awk -F: '/^fpr:/ {print $10; exit}' <<<"$show")
+[[ "$pub_fpr" == "$RELEASE_SIGNING_KEY_FINGERPRINT" ]] \
+  || die "committed public key fingerprint is ${pub_fpr:-unknown}, expected $RELEASE_SIGNING_KEY_FINGERPRINT"
+
+# goreleaser refuses a dirty tree, so nothing is written into the workspace.
+# libkmsp11 rejects a config that group or other can write.
+printf -- '---\ngenerate_certs: true\ntokens:\n  - key_ring: "%s"\n' "$RELEASE_SIGNING_KMS_KEY_RING" > "$work/kms-config.yaml"
+chmod 600 "$work/kms-config.yaml"
+mkdir -p "$work/out"
+cp "$artifact" "$work/out/artifact"
+
+# SHA512 must match the key's algorithm, or libkmsp11 rejects the operation.
+docker run --rm \
+  -v "$(readlink -f "$GOOGLE_APPLICATION_CREDENTIALS"):/creds.json:ro" \
+  -v "$work/kms-config.yaml:/kms-config.yaml:ro" \
+  -v "$(readlink -f "$pubkey"):/pubkey.asc:ro" \
+  -v "$work/out:/out" \
+  -e GOOGLE_APPLICATION_CREDENTIALS=/creds.json \
+  -e KMS_PKCS11_CONFIG=/kms-config.yaml \
+  kms-gpg-signer \
+  bash -c '
+    set -euo pipefail
+    gpg --batch --import /pubkey.asc >&2
+    gpg-connect-agent "scd serialno" "learn --force" /bye >&2
+    gpg --batch --yes --digest-algo SHA512 --detach-sign -o /out/artifact.sig /out/artifact
+    chmod 644 /out/artifact.sig
+  ' >&2
+
+[[ -s "$work/out/artifact.sig" ]] || die "container produced no signature"
+[[ "$(find "$work/out" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | xargs)" == "artifact artifact.sig" ]] \
+  || die "container left unexpected files in its output directory"
+
+gpg --batch --quiet --import "$pubkey" 2>/dev/null
+status=$(gpg --batch --status-fd 1 --trust-model always --verify "$work/out/artifact.sig" "$artifact" 2>/dev/null) \
+  || die "signature does not verify against $pubkey"
+signer=$(awk '$1=="[GNUPG:]" && $2=="VALIDSIG" {print $NF; exit}' <<<"$status")
+[[ "$signer" == "$pub_fpr" ]] || die "signature made by ${signer:-unknown}, expected $pub_fpr"
+# The Terraform Registry takes only the binary form.
+if grep -q -- '-----BEGIN PGP' "$work/out/artifact.sig"; then
+  die "signature is ASCII-armored"
+fi
+
+cp "$work/out/artifact.sig" "$signature"
+echo "kms-sign: signed $(basename "$artifact") with $pub_fpr" >&2

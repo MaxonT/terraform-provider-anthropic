@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+./scripts/build-provider
+
+# Terraform runs on a copy, so it leaves nothing behind in examples/.
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+cp -R examples "$tmp/examples"
+
+# Terraform uses the provider built above, with no need for `terraform init`.
+export TF_CLI_CONFIG_FILE="$tmp/terraformrc"
+cat >"$TF_CLI_CONFIG_FILE" <<EOF
+provider_installation {
+  dev_overrides {
+    "anthropics/anthropic" = "$PWD"
+  }
+  direct {}
+}
+EOF
+
+failed=""
+
+# validate <name to report> <directory>
+validate() {
+  local output
+  # `terraform get` installs the modules a configuration calls, and does nothing if it calls none.
+  if output="$(terraform -chdir="$2" get -no-color 2>&1 && terraform -chdir="$2" validate -no-color 2>&1)"; then
+    echo "ok      $1"
+  else
+    echo "FAILED  $1"
+    printf '%s\n' "$output"
+    failed+="  $1"$'\n'
+  fi
+}
+
+# A directory with .tf files is one configuration. The directories inside it are its modules, which
+# Terraform validates along with it.
+validate_each_under() {
+  local dir
+  if compgen -G "$1/*.tf" >/dev/null; then
+    validate "$1" "$tmp/$1"
+    return
+  fi
+  for dir in "$1"/*/; do
+    if [[ -d "$dir" ]]; then
+      validate_each_under "${dir%/}"
+    fi
+  done
+}
+
+echo "==> Checking formatting"
+if ! terraform fmt -check -diff -recursive examples; then
+  failed+="  formatting (fix it with: terraform fmt -recursive examples)"$'\n'
+fi
+
+echo "==> Validating the examples on the reference pages"
+# They make up one configuration: a resource's example refers to the example on its parent's page,
+# and none of them names the provider's source address.
+reference="$tmp/reference"
+mkdir "$reference"
+cat >"$reference/terraform.tf" <<EOF
+terraform {
+  required_providers {
+    anthropic = {
+      source = "anthropics/anthropic"
+    }
+  }
+}
+EOF
+cp examples/provider/provider.tf "$reference"
+for dir in examples/resources/*/; do
+  # The whole directory, so that an example still finds any file it reads from beside itself.
+  cp -R "$dir." "$reference"
+  # The file names are the same in every directory, so each gets its resource type in front.
+  for file in "$dir"*.tf; do
+    mv "$reference/$(basename "$file")" "$reference/$(basename "$dir").$(basename "$file")"
+  done
+done
+validate "examples/provider and examples/resources" "$reference"
+
+echo "==> Validating the scenarios"
+for dir in examples/*/; do
+  case "$dir" in
+  examples/provider/ | examples/resources/) ;;
+  *) validate_each_under "${dir%/}" ;;
+  esac
+done
+
+if [[ -n "$failed" ]]; then
+  echo
+  echo "Failed:"
+  echo -n "$failed"
+  exit 1
+fi

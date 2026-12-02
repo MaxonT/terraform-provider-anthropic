@@ -1,0 +1,1 @@
+terraform import anthropic_service_account.example_service_account '<service_account_id>'

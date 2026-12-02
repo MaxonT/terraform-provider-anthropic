@@ -1,0 +1,1 @@
+terraform import anthropic_beta_claude_tag_slack_channel.example_beta_claude_tag_slack_channel '<id>'

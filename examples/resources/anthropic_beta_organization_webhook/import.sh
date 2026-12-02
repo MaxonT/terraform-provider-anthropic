@@ -1,0 +1,1 @@
+terraform import anthropic_beta_organization_webhook.example_beta_organization_webhook '<webhook_endpoint_id>'

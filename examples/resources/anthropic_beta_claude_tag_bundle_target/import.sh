@@ -1,0 +1,1 @@
+terraform import anthropic_beta_claude_tag_bundle_target.example_beta_claude_tag_bundle_target '<bundle_id>/<target_id>'

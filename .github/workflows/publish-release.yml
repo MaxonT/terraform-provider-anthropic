@@ -1,0 +1,204 @@
+---
+name: Publish Release
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+
+on:
+  push:
+    tags:
+      - "v*"
+jobs:
+  # go-licenses is third-party code fetched at run time, so it runs here and never in
+  # the job that can sign.
+  third-party-licenses:
+    if: github.repository == 'anthropics/terraform-provider-anthropic'
+    runs-on: ubuntu-latest
+    env:
+      NODE_OPTIONS: --use-openssl-ca
+      GIT_ATTR_SOURCE: 4b825dc642cb6eb9a060e54bf8d69288fbee4904
+    steps:
+    - name: Set up CA certificates
+      shell: sudo /usr/bin/python3 -I {0}
+      run: |
+        import base64, hashlib, pathlib, re, subprocess, sys
+
+        EXCLUDED = set("""
+        86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b
+        bc4d809b15189d78db3e1d8cf4f9726a795da1643ca5f1358e1ddb0edc0d7eb3
+        40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367
+        125609aa301da0a249b97a8239cb6a34216f44dcac9f3954b14292f2e8c8608f
+        """.split())
+        PEM = re.compile(b"-----BEGIN [A-Z0-9 ]*CERTIFICATE-----(.+?)-----END", re.S)
+        SEQUENCE = bytes.fromhex("3082")
+
+        def stop(what):
+            sys.exit(
+                what + " The job stops here, before it fetches or publishes anything."
+                " If a re-run fails too, the runner image has changed and this step has to follow it."
+            )
+
+        def excluded(path):
+            data = path.read_bytes()
+            for blob in [data] + [base64.b64decode(body) for body in PEM.findall(data)]:
+                for match in re.finditer(SEQUENCE, blob):
+                    end = match.start() + 4 + int.from_bytes(blob[match.start() + 2 : match.start() + 4], "big")
+                    if hashlib.sha256(blob[match.start() : end]).hexdigest() in EXCLUDED:
+                        return True
+            return False
+
+        conf = pathlib.Path("/etc/ca-certificates.conf")
+        source = pathlib.Path("/usr/share/ca-certificates")
+        store = pathlib.Path("/etc/ssl/certs")
+
+        lines = conf.read_text().splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            file = source / line.strip()
+            if line.strip() and line[0] not in "#!" and file.is_file() and excluded(file):
+                lines[i] = "!" + line
+        conf.write_text("".join(lines))
+        for arguments in ([], ["--fresh"]):
+            run = subprocess.run(["update-ca-certificates", *arguments], capture_output=True)
+            if run.returncode or b"exited with code" in run.stdout + run.stderr:
+                stop("update-ca-certificates failed.")
+
+        for file in [*store.rglob("*"), pathlib.Path("/etc/ssl/cert.pem")]:
+            if file.is_file() and excluded(file):
+                stop("A file under /etc/ssl still holds an excluded CA certificate.")
+        print(len(PEM.findall((store / "ca-certificates.crt").read_bytes())), "CA certificates")
+    - name: Checkout
+      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      with:
+        persist-credentials: false
+    - name: Set up Go
+      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      with:
+        go-version-file: "go.mod"
+        cache: false
+    - name: Generate third-party licenses
+      run: |
+        go install github.com/google/go-licenses/v2@v2.0.1
+        "$(go env GOPATH)/bin/go-licenses" report . \
+          --ignore github.com/anthropics/terraform-provider-anthropic \
+          --template .github/third-party-licenses.tpl > LICENSE-THIRD-PARTY.md
+    # Apache-2.0 requires a distributed binary to come with its dependencies' NOTICE
+    # files, and the report contains only license texts.
+    - name: Append third-party notices
+      run: |
+        set -o pipefail
+        {
+          printf '# Third-party notices\n\nThis section contains, unchanged, the NOTICE file of each module listed above that has one.\n'
+          go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' . |
+            sort -u | while read -r module version dir; do
+              find "$dir" -maxdepth 1 -type f -iname 'NOTICE*' | while IFS= read -r notice; do
+                printf '\n## %s\n\n- Version: %s\n- File: %s\n\n```text\n' "$module" "$version" "${notice##*/}"
+                cat "$notice"
+                printf '\n```\n'
+              done
+            done
+        } >> LICENSE-THIRD-PARTY.md
+    - name: Upload third-party licenses
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: third-party-licenses
+        path: LICENSE-THIRD-PARTY.md
+        if-no-files-found: error
+
+  # What the Terraform Registry answers is third-party data, so it is parsed here and
+  # never in the job that can sign.
+  registry-keys:
+    if: github.repository == 'anthropics/terraform-provider-anthropic'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    env:
+      NODE_OPTIONS: --use-openssl-ca
+      GIT_ATTR_SOURCE: 4b825dc642cb6eb9a060e54bf8d69288fbee4904
+      RELEASE_SIGNING_PUBLIC_KEY: .github/release-signing-key.asc
+      RELEASE_SIGNING_KEY_FINGERPRINT: "B2472FABCA50B5D5EDB72373A229288ECF8B0305"
+    steps:
+    - name: Set up CA certificates
+      shell: sudo /usr/bin/python3 -I {0}
+      run: |
+        import base64, hashlib, pathlib, re, subprocess, sys
+
+        EXCLUDED = set("""
+        86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b
+        bc4d809b15189d78db3e1d8cf4f9726a795da1643ca5f1358e1ddb0edc0d7eb3
+        40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367
+        125609aa301da0a249b97a8239cb6a34216f44dcac9f3954b14292f2e8c8608f
+        """.split())
+        PEM = re.compile(b"-----BEGIN [A-Z0-9 ]*CERTIFICATE-----(.+?)-----END", re.S)
+        SEQUENCE = bytes.fromhex("3082")
+
+        def stop(what):
+            sys.exit(
+                what + " The job stops here, before it fetches or publishes anything."
+                " If a re-run fails too, the runner image has changed and this step has to follow it."
+            )
+
+        def excluded(path):
+            data = path.read_bytes()
+            for blob in [data] + [base64.b64decode(body) for body in PEM.findall(data)]:
+                for match in re.finditer(SEQUENCE, blob):
+                    end = match.start() + 4 + int.from_bytes(blob[match.start() + 2 : match.start() + 4], "big")
+                    if hashlib.sha256(blob[match.start() : end]).hexdigest() in EXCLUDED:
+                        return True
+            return False
+
+        conf = pathlib.Path("/etc/ca-certificates.conf")
+        source = pathlib.Path("/usr/share/ca-certificates")
+        store = pathlib.Path("/etc/ssl/certs")
+
+        lines = conf.read_text().splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            file = source / line.strip()
+            if line.strip() and line[0] not in "#!" and file.is_file() and excluded(file):
+                lines[i] = "!" + line
+        conf.write_text("".join(lines))
+        for arguments in ([], ["--fresh"]):
+            run = subprocess.run(["update-ca-certificates", *arguments], capture_output=True)
+            if run.returncode or b"exited with code" in run.stdout + run.stderr:
+                stop("update-ca-certificates failed.")
+
+        for file in [*store.rglob("*"), pathlib.Path("/etc/ssl/cert.pem")]:
+            if file.is_file() and excluded(file):
+                stop("A file under /etc/ssl still holds an excluded CA certificate.")
+        print(len(PEM.findall((store / "ca-certificates.crt").read_bytes())), "CA certificates")
+    - name: Checkout
+      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      with:
+        persist-credentials: false
+    # This step reports and never stops the release. The job that signs needs this one,
+    # so the result is on the run before that job starts.
+    # check-registry-keys.yml is the run that fails.
+    - name: Check the Registry's signing keys
+      env:
+        RELEASE_REGISTRY_PROVIDER: anthropics/anthropic
+      run: |
+        status=0
+        ./.github/release/check-registry-keys || status=$?
+        case "$status" in
+          0) ;;
+          2) echo "::warning::The Terraform Registry could not be read in full, so its signing keys are not fully checked for this release" ;;
+          *) echo "::warning::The Terraform Registry may hold a signing key other than the committed one: read the errors of this step before this release goes on" ;;
+        esac
+
+  # A tag's author controls this file, so the job that can sign runs from main's copy of
+  # sign-release.yml. The identity provider trusts no other copy.
+  goreleaser:
+    needs: [third-party-licenses, registry-keys]
+    if: github.repository == 'anthropics/terraform-provider-anthropic'
+    uses: anthropics/terraform-provider-anthropic/.github/workflows/sign-release.yml@main
+    permissions:
+      contents: write
+      id-token: write
+    # These are empty here. Naming them lets the called job read them from its environment.
+    secrets:
+      RELEASE_SIGNING_WIF_PROVIDER: ${{ secrets.RELEASE_SIGNING_WIF_PROVIDER }}
+      RELEASE_SIGNING_PROJECT_NUMBER: ${{ secrets.RELEASE_SIGNING_PROJECT_NUMBER }}
+      RELEASE_SIGNING_WIF_POOL_ID: ${{ secrets.RELEASE_SIGNING_WIF_POOL_ID }}
+      RELEASE_SIGNING_KMS_KEY_RING: ${{ secrets.RELEASE_SIGNING_KMS_KEY_RING }}
+      RELEASE_SIGNING_PROJECT_ID: ${{ secrets.RELEASE_SIGNING_PROJECT_ID }}
+      RELEASE_SIGNING_KMS_KEY_RING_ID: ${{ secrets.RELEASE_SIGNING_KMS_KEY_RING_ID }}

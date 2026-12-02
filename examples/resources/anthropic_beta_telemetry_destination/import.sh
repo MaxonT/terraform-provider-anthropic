@@ -1,0 +1,1 @@
+terraform import anthropic_beta_telemetry_destination.example_beta_telemetry_destination '<destination_id>'

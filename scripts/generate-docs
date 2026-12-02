@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+
+set -e
+
+cd -- "$(dirname -- "$0")/.."
+
+# Set SKIP_GENERATE_DOCS to any non-empty value to skip tfplugindocs, which
+# builds the whole provider. Useful when nothing reads the rendered docs/.
+if [[ -n "${SKIP_GENERATE_DOCS:-}" ]]; then
+  echo "==> Skipping Terraform provider documentation (SKIP_GENERATE_DOCS is set)"
+  exit 0
+fi
+
+# Mark the necessary Go modules as private to avoid Go's proxy
+export GOPRIVATE="${GOPRIVATE:+$GOPRIVATE,}github.com/anthropics/anthropic-sdk-go/v2,github.com/anthropics/*"
+
+echo "==> Generating Terraform provider documentation"
+
+case "$OSTYPE" in
+linux*)
+  export -- TMPDIR=/var/tmp
+  ;;
+*) ;;
+esac
+
+go mod tidy -e
+# go run uses the tfplugindocs version pinned in go.mod and installs nothing into GOPATH/bin.
+exec -- go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs generate -rendered-provider-name "Anthropic" -provider-name="anthropic"

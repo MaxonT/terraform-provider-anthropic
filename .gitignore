@@ -1,0 +1,13 @@
+.tmp/
+dist/
+terraform-provider-anthropic
+# Terraform working files from running the examples (or any configuration)
+# inside this checkout. State and saved plans hold every managed secret in
+# plaintext; variable files usually hold the inputs to them.
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+.terraform/
+.terraform.tfstate.lock.info

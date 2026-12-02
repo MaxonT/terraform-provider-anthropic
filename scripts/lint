@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+
+set -e
+
+cd "$(dirname "$0")/.."
+
+# Mark the necessary Go modules as private to avoid Go's proxy
+export GOPRIVATE="${GOPRIVATE:+$GOPRIVATE,}github.com/anthropics/anthropic-sdk-go/v2,github.com/anthropics/*"
+
+echo "==> Checking formatting"
+# gofmt output means a regen or hand edit skipped scripts/format;
+# fail here so unformatted generated code never lands.
+unformatted="$(gofmt -l .)"
+if [ -n "$unformatted" ]; then
+  echo "The following files are not gofmt-formatted. Run scripts/format." >&2
+  echo "$unformatted" >&2
+  exit 1
+fi
+
+echo "==> Running go vet"
+# structtag is disabled: the apijson/test_helpers fixtures deliberately
+# declare duplicate json tags to exercise duplicate-tag handling, and the
+# analyzer would flag those intentional cases. Every other check stays on.
+go vet -structtag=false ./...
+
+echo "==> Running Go build"
+go build ./...
+
+echo "==> Checking tests compile"
+go test -run=^$ ./...

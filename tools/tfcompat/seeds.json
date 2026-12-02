@@ -1,0 +1,48 @@
+[
+  {
+    "platform": "aws",
+    "aws_region": "us-east-1",
+    "aws_account_id": "123456789012",
+    "workspace_id": "wrkspc_01AbCdEf23GhIj"
+  },
+  {
+    "platform": "aws",
+    "aws_region": "us-east-1",
+    "aws_account_id": "unchecked",
+    "api_key": "gateway-key",
+    "workspace_id": "wrkspc_01AbCdEf23GhIj"
+  },
+  {
+    "platform": "aws",
+    "aws_region": "us-east-1",
+    "aws_account_id": "unchecked",
+    "auth_token": "gateway-key",
+    "workspace_id": "wrkspc_01AbCdEf23GhIj"
+  },
+  {
+    "platform": "aws",
+    "aws_region": "us-east-1",
+    "aws_account_id": "123456789012",
+    "aws_profile": "default",
+    "workspace_id": "wrkspc_01AbCdEf23GhIj"
+  },
+  {
+    "platform": "bedrock",
+    "aws_region": "us-east-1",
+    "aws_account_id": "123456789012",
+    "aws_profile": "default",
+    "workspace_id": "proj_example"
+  },
+  {
+    "platform": "google_cloud",
+    "google_cloud_project": "my-project",
+    "google_cloud_location": "global",
+    "workspace_id": "wrkspc_01AbCdEf23GhIj"
+  },
+  {
+    "platform": "google_cloud",
+    "google_cloud_project": "my-project",
+    "auth_token": "google-token",
+    "workspace_id": "wrkspc_01AbCdEf23GhIj"
+  }
+]

@@ -1,0 +1,89 @@
+Anthropic Terraform Provider
+Copyright 2026 Anthropic PBC
+
+This product includes software developed at Anthropic PBC
+(https://www.anthropic.com/).
+
+Third-party notices
+===================
+
+Unless a file says otherwise, this project is licensed under the Apache
+License, Version 2.0, which is in the LICENSE file. Most of the files below
+carry a copyright notice other than Anthropic's. Each such group is listed
+with that notice and with the path of its license text.
+
+Files that carry HashiCorp's notice
+-----------------------------------
+
+main.go, tools/tools.go, .goreleaser.yml, templates/index.md.tmpl and the files
+named *_hashicorp.go in internal, internal/customfield and internal/providerdata
+start with this notice:
+
+    Copyright (c) HashiCorp, Inc.
+    SPDX-License-Identifier: MPL-2.0
+
+In all of them but tools/tools.go, the line "Modified by Anthropic." follows
+it.
+
+All of these files are licensed under the Mozilla Public License 2.0, which
+is in LICENSES/MPL-2.0.txt.
+
+Files that follow HashiCorp's provider template
+-----------------------------------------------
+
+The outline of internal/provider.go and of the resource and data source files
+in internal/services follows HashiCorp's provider template
+(https://github.com/hashicorp/terraform-provider-scaffolding-framework). The
+template is Copyright (c) HashiCorp, Inc. and is licensed under the Mozilla
+Public License 2.0. These files carry Anthropic's notice only.
+
+Files that carry the Go Authors' notice
+---------------------------------------
+
+The files named *_goauthors.go in internal/apijson and internal/apiform
+contain code adapted from the encoding/json and mime/multipart packages of
+the Go standard library (https://go.dev/). They start with Anthropic's
+notice:
+
+    Copyright 2026 Anthropic PBC
+    SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
+
+Below it they carry Go's notice, changed only to point to this repository's
+copy of Go's license rather than to Go's LICENSE file. The year is 2010 for
+encoding/json and 2011 for mime/multipart:
+
+    Copyright 2010 The Go Authors. All rights reserved.
+    Use of this source code is governed by a BSD-style
+    license that can be found in the LICENSES/BSD-3-Clause.txt file.
+
+The line "Modified by Anthropic." follows Go's notice.
+
+Go's BSD 3-Clause license is in LICENSES/BSD-3-Clause.txt.
+
+Files that carry Cloudflare's notice
+------------------------------------
+
+Includes modified code from terraform-provider-cloudflare, Copyright 2026 Cloudflare, Apache-2.0.
+
+These files carry that line below Anthropic's notice:
+
+    internal/apiform/encoder.go
+    internal/apiform/form_test.go
+    internal/apiform/tag.go
+    internal/apijson/decoder.go
+    internal/apijson/encoder.go
+    internal/apijson/json_test.go
+    internal/customfield/object_list.go
+    internal/customfield/object_set.go
+    internal/types/converters.go
+
+The Apache License, Version 2.0 is in the LICENSE file.
+
+Files that carry grpc-proxy's notice
+------------------------------------
+
+Includes modified code from grpc-proxy, Copyright 2017 Michal Witkowski, Apache-2.0.
+
+tools/tfcompat/host.go carries that line below Anthropic's notice.
+
+The Apache License, Version 2.0 is in the LICENSE file.
